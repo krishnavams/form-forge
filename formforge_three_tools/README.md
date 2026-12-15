@@ -39,3 +39,12 @@ Each mapped text field has a **Text fitting** setting:
 - **Wrap at selected size:** keeps the configured font size and wraps text where multiline is enabled.
 
 Font family and style are loaded using platform-aware font files where available. The preview is rendered at the original form image dimensions; zoom the browser or open the preview image at full size to inspect fine details.
+
+
+## Live font preview (to scale)
+
+- **Font sizes are in the form image's own pixels.** Each form is rendered at its original resolution, and every field's position and font size are computed against that image's width and height. So 40 px on a 1700 px-wide scan takes up the same share of the form in the preview as in the output.
+- **Mapping screen → Live preview:** the selected template is drawn in the browser with each field's sample text, using the same font files, wrapping, shrinking and alignment rules as the server renderer. It updates immediately as you change font size (number box or slider), family, style, alignment, color, fitting or column mapping. Pick a sample row (the first 5 data rows), or see field labels if no data is loaded yet. Use **100%** to view actual image pixels, or **Fit** / **+** / **−** to zoom.
+- Each field card shows its box size in pixels, the effective font and line height, and whether the text fits. Boxes that overflow are outlined in red. **Fit to box** sets the largest font size at which the sample text fits inside the selected rectangle.
+- Clicking a field on the preview selects its settings card, and selecting a card highlights its field.
+- In the Coordinate Picker, each text field shows its label at its font size, scaled to the current zoom.

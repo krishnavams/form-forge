@@ -13,8 +13,8 @@ app=Flask(__name__); app.config['MAX_CONTENT_LENGTH']=150*1024*1024
 fake=Faker('en_IN'); DATAFILE=DATA/'active.bin'; DATATYPE=DATA/'active.type'; DATANAME=DATA/'active.name'
 IMG={'.png','.jpg','.jpeg','.webp'}
 def sid(s): return re.sub(r'[^A-Za-z0-9_-]+','_',str(s)).strip('_')[:70] or 'template'
-def font(size, family='sans', style='regular'):
-    """Load a font matching the requested family and style on Linux or Windows."""
+def font_path(family='sans', style='regular'):
+    """Return the font file used for a family/style on Linux or Windows, or None."""
     family = str(family or 'sans').lower()
     style = str(style or 'regular').lower()
     bold = 'bold' in style
@@ -51,18 +51,22 @@ def font(size, family='sans', style='regular'):
     candidates = [
         f'/usr/share/fonts/truetype/dejavu/{linux_name}{suffix}.ttf',
         f'/usr/share/fonts/truetype/dejavu/{linux_name}.ttf',
-    ]
-    windows_font = windows_names[(bold, italic)]
-    candidates.extend([
-        str(Path('C:/Windows/Fonts') / windows_font),
+        str(Path('C:/Windows/Fonts') / windows_names[(bold, italic)]),
         str(Path('C:/Windows/Fonts') / 'arial.ttf'),
-    ])
-
+    ]
     for candidate in candidates:
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
+def font(size, family='sans', style='regular'):
+    """Load the font used for rendering; size is in original-image pixels."""
+    path = font_path(family, style)
+    if path:
         try:
-            return ImageFont.truetype(candidate, max(6, int(size)))
+            return ImageFont.truetype(path, max(6, int(size)))
         except OSError:
-            continue
+            pass
     return ImageFont.load_default()
 
 def configs():
@@ -134,8 +138,8 @@ def render(cfg, row, outfile, index):
         family = field.get('font_family', 'sans')
         style = field.get('font_style', 'regular')
         text_font = font(size, family, style)
-        multiline = bool(field.get('multiline')) or field_type == 'address' or fit_mode == 'wrap'
         fit_mode = field.get('fit_mode', 'exact')
+        multiline = bool(field.get('multiline')) or field_type == 'address' or fit_mode == 'wrap'
 
         def text_width(text):
             return draw.textbbox((0, 0), text, font=text_font)[2]
@@ -237,6 +241,13 @@ def form_upload():
 def image_file(name):
     p=FORMS/Path(name).name
     return send_file(p) if p.exists() else (jsonify(error='Not found'),404)
+@app.get('/api/font/<family>/<style>')
+def font_file(family, style):
+    """Serve the exact font file the renderer uses, so the browser live preview matches output."""
+    path = font_path(family, style)
+    if not path:
+        return jsonify(error='Font not available.'), 404
+    return send_file(path, mimetype='font/ttf', max_age=86400)
 @app.get('/api/templates')
 def template_list():return jsonify(configs())
 @app.post('/api/template-save')

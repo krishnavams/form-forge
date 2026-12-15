@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FormForge Studio</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div><b>FormForge Studio</b><small>One application · Three separate tools</small></div>
+  <button class="secondary" id="homeButton">Dashboard</button>
+</header>
+<main>
+
+<!-- ============================================================ Dashboard -->
+<section id="dashboard" class="dashboard">
+  <div class="hero">
+    <p class="eyebrow">FORM AUTOMATION WORKSPACE</p>
+    <h1>Choose a tool</h1>
+    <p>Three independent workspaces sharing one template, data and image library.</p>
+  </div>
+  <div class="toolcards">
+    <article class="toolcard">
+      <div class="toolnumber">01</div><div class="toolicon">⌖</div>
+      <h2>Form Coordinate Picker</h2>
+      <p>Upload a form and let FormForge find the fields, or draw them yourself.</p>
+      <ul><li>Auto-detect boxes, lines, checkboxes and character boxes</li><li>Labels from fillable PDFs, PDF text or OCR</li><li>PNG, JPG, WEBP and PDF</li><li>Pixel and normalized coordinates</li></ul>
+      <button class="primary" data-open="coordinates">Open Coordinate Picker</button>
+    </article>
+    <article class="toolcard">
+      <div class="toolnumber">02</div><div class="toolicon">▤</div>
+      <h2>FormForge Template Manager</h2>
+      <p>Browse, inspect, reopen and delete reusable form templates.</p>
+      <ul><li>Saved template library</li><li>Field and coordinate overview</li><li>Reopen templates for editing</li><li>Shared with bulk generation</li></ul>
+      <button class="primary" data-open="templates">Open Template Manager</button>
+    </article>
+    <article class="toolcard">
+      <div class="toolnumber">03</div><div class="toolicon">▦</div>
+      <h2>Bulk Form Generator</h2>
+      <p>Map data, see it on the form live, and generate realistic filled forms.</p>
+      <ul><li>Valid-format PAN and Aadhaar test data</li><li>Character boxes, checkboxes, signatures, handwriting</li><li>Scanned look plus exact answer files (JSON)</li><li>JPG or one PDF per record, with progress</li></ul>
+      <button class="primary" data-open="bulk">Open Bulk Generator</button>
+    </article>
+  </div>
+  <p class="dashboard-note">Shared storage means a template created in Tool 1 is available in Tools 2 and 3.</p>
+</section>
+
+<!-- ============================================================ Tool 1: Coordinate Picker -->
+<section id="coordinatesTool" class="tool-screen hidden">
+  <div class="tool-heading">
+    <div><p class="eyebrow">TOOL 01</p><h1>Form Coordinate Picker</h1><p>Find or draw field rectangles. Coordinates are kept in the form image's own pixels.</p></div>
+    <button class="secondary" data-home>← Dashboard</button>
+  </div>
+  <section class="panel">
+    <div class="designer">
+      <aside>
+        <label for="formName">Template name</label><input id="formName" placeholder="Application form">
+        <label for="formFile">Upload image/PDF</label><input id="formFile" type="file" accept=".png,.jpg,.jpeg,.webp,.pdf">
+        <button class="primary" id="uploadForm">Upload form</button>
+        <div id="pageTabs" class="page-tabs"></div>
+        <hr>
+        <div class="detect-box">
+          <b>Auto-detect fields</b>
+          <p class="hint">Finds boxes, underlines, rows of character boxes, checkboxes and photo boxes, and reads nearby labels. Fillable PDFs use their own fields.</p>
+          <label class="inline"><input type="checkbox" id="useOcr" checked> Read labels with OCR (image forms)</label>
+          <button class="primary" id="detectFields" disabled>✨ Detect fields</button>
+          <div id="detectStatus" class="status"></div>
+          <div id="suggestActions" class="hidden"><button class="primary" id="acceptAll">Accept all</button> <button class="secondary" id="clearSuggestions">Discard</button>
+            <p class="hint">Dashed orange boxes are suggestions. Click one to accept it, or accept all and then edit.</p></div>
+        </div>
+        <hr>
+        <b>Draw a field</b>
+        <label for="fieldType">Field type</label>
+        <select id="fieldType">
+          <option value="name">Name / text</option><option value="dob">Date of birth</option><option value="address">Address</option>
+          <option value="gender">Gender</option><option value="phone">Phone</option><option value="email">Email</option>
+          <option value="other">Other text</option><option value="photo">Photo / image</option><option value="signature">Signature</option>
+          <option value="checkbox">Checkbox</option>
+        </select>
+        <label for="fieldLabel">Field label</label><input id="fieldLabel" placeholder="Applicant name">
+        <div class="two">
+          <div><label for="fontSize">Font size (image px)</label><input id="fontSize" type="number" value="24" min="6" max="120"></div>
+          <div><label for="combCount">Character boxes</label><input id="combCount" type="number" value="0" min="0" max="200" title="0 = normal text. Set to the number of boxes for one-letter-per-box fields."></div>
+        </div>
+        <p class="hint">Drag over the form to select an area. Text samples are drawn at their font size, scaled to the current zoom.</p>
+        <div id="coords" class="coords">No selection yet.</div>
+        <div id="fields"></div>
+        <button class="primary" id="saveTemplate" disabled>Save template</button>
+        <div id="formStatus" class="status"></div>
+      </aside>
+      <div class="viewer">
+        <div class="viewerbar"><b>Form preview</b><span id="dimensions">No form loaded</span>
+          <button id="zoomOut" title="Zoom out">−</button><button id="zoomFit">Fit</button><button id="zoomIn" title="Zoom in">+</button></div>
+        <div class="canvas">
+          <div id="empty">Upload a form to begin.</div>
+          <div id="stage" class="hidden"><img id="formImage" alt="Form"><div id="overlay"></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</section>
+
+<!-- ============================================================ Tool 2: Template Manager -->
+<section id="templatesTool" class="tool-screen hidden">
+  <div class="tool-heading">
+    <div><p class="eyebrow">TOOL 02</p><h1>FormForge Template Manager</h1><p>Manage and inspect templates shared with the other tools.</p></div>
+    <button class="secondary" data-home>← Dashboard</button>
+  </div>
+  <section class="panel">
+    <div class="section-actions"><h2>Saved templates</h2><button class="primary" data-open="coordinates">＋ Create template</button></div>
+    <div id="managerTemplates" class="template-library"></div>
+  </section>
+</section>
+
+<!-- ============================================================ Tool 3: Bulk Generator -->
+<section id="bulkTool" class="tool-screen hidden">
+  <div class="tool-heading">
+    <div><p class="eyebrow">TOOL 03</p><h1>Bulk Form Generator</h1><p>Import data, map fields, preview a record and generate your batch.</p></div>
+    <button class="secondary" data-home>← Dashboard</button>
+  </div>
+  <nav class="steps">
+    <button class="active" data-step="2">1 · Data</button><button data-step="3">2 · Mapping</button>
+    <button data-step="4">3 · Preview &amp; scan look</button><button data-step="5">4 · Generate</button>
+  </nav>
+
+  <!-- Step 1: data -->
+  <section class="panel" id="step2">
+    <h2>Data source</h2>
+    <div id="currentData" class="hint"></div>
+    <div class="cards">
+      <div class="card"><h2>Upload CSV / Excel</h2><input id="dataFile" type="file" accept=".csv,.xlsx,.xls">
+        <button class="primary" id="uploadData">Upload data</button><div id="dataStatus" class="status"></div></div>
+      <div class="card"><h2>Generate synthetic data</h2>
+        <p class="hint">Indian-style test records: names, father's name, DOB, gender, address, PIN, mobile, email, plus PAN and Aadhaar numbers in valid format (Aadhaar with a correct Verhoeff check digit). Not real people.</p>
+        <label for="randomCount">Number of records</label><input id="randomCount" type="number" min="1" max="10000" value="1000">
+        <label for="seed">Random seed (optional)</label><input id="seed" type="number" placeholder="Optional">
+        <label for="randomFormat">Format</label><select id="randomFormat"><option value="csv">CSV</option><option value="excel">Excel</option></select>
+        <button class="primary" id="makeRandom">Generate data</button><div id="randomStatus" class="status"></div></div>
+    </div>
+    <div id="dataPreview" class="tablewrap"></div>
+    <hr>
+    <h2>Photo &amp; signature images</h2>
+    <p>Upload authorized portraits or signature scans. Map a photo or signature field to a column holding the file name, or leave photo fields unmapped to use uploaded photos in rotation. Signature fields with no image draw the name in a signature style.</p>
+    <input id="photoFiles" type="file" multiple accept="image/*"><button class="secondary" id="uploadPhotos">Upload images</button>
+    <div id="photoStatus" class="status"></div>
+    <button class="primary next-step" data-next="3">Continue to mapping →</button>
+  </section>
+
+  <!-- Step 2: mapping -->
+  <section class="panel hidden" id="step3">
+    <h2>Map spreadsheet columns to form fields</h2>
+    <p>Drag a column chip onto a field, use the dropdowns, or press <b>Auto-map</b>. The live preview draws the values on the form at their real size as you change settings. Font size is in the form image's own pixels. Red boxes mean the text doesn't fit; <b>Fit to box</b> picks the largest size that fits.</p>
+    <div id="bulkTemplateSelect" class="template-select"></div>
+    <div class="mapping-layout">
+      <div class="live-panel">
+        <div class="live-bar">
+          <b>Live preview</b>
+          <select id="liveTemplate" title="Template"></select>
+          <label class="inline">Row <input id="liveRow" type="number" min="1" value="1"></label>
+          <label class="inline"><input type="checkbox" id="liveLabels"> Labels</label>
+          <span class="live-zoom"><button type="button" id="liveZoomOut" title="Zoom out">−</button><button type="button" id="liveZoomFit">Fit</button><button type="button" id="liveZoom100" title="Actual image pixels">100%</button><button type="button" id="liveZoomIn" title="Zoom in">+</button><span id="liveZoomLabel">Fit</span></span>
+        </div>
+        <div class="live-canvas"><canvas id="liveCanvas"></canvas></div>
+        <div id="liveInfo" class="hint"></div>
+      </div>
+      <div class="mapping-side">
+        <div class="section-actions"><h3>Spreadsheet columns</h3><button class="secondary" id="autoMap" title="Match field labels to column names">⚡ Auto-map</button></div>
+        <div id="chips"></div>
+        <h3>Form fields</h3>
+        <div id="targets"></div>
+      </div>
+    </div>
+    <button class="primary" id="saveMappings">Save mappings</button> <button class="secondary" data-next="4">Continue to preview →</button>
+    <div id="mappingStatus" class="status"></div>
+  </section>
+
+  <!-- Step 3: preview + scan effects -->
+  <section class="panel hidden" id="step4">
+    <h2>Preview &amp; scan look</h2>
+    <div class="preview-grid">
+      <div>
+        <label for="previewTemplate">Template</label><select id="previewTemplate"></select>
+        <label for="previewRow">Sample row number</label><input id="previewRow" type="number" value="1" min="1">
+        <label class="inline"><input type="checkbox" id="previewRealism" checked> Apply scan effects</label>
+        <label class="inline"><input type="checkbox" id="previewAnnotations"> Show answer boxes</label>
+        <p class="hint">Answer boxes: <span style="color:#e67800">■</span> field · <span style="color:#dc005a">■</span> written text · <span style="color:#0096c8">■</span> character boxes. They follow any rotation.</p>
+        <button class="primary" id="renderPreview">Render sample preview</button>
+      </div>
+      <div class="card">
+        <h3>Scan effects</h3>
+        <p class="hint">Make output look scanned or photographed (for OCR and document-AI testing). Each record gets its own random variation within these limits.</p>
+        <label for="rPreset">Preset</label>
+        <select id="rPreset"><option value="none">None (clean)</option><option value="light">Light scan</option><option value="medium" selected>Office scanner</option><option value="heavy">Phone photo / fax</option></select>
+        <div class="two">
+          <div><label for="rRotate">Max rotation (°)</label><input id="rRotate" type="number" step="0.1" min="0" max="15"></div>
+          <div><label for="rBlur">Max blur (px)</label><input id="rBlur" type="number" step="0.1" min="0" max="5"></div>
+          <div><label for="rNoise">Noise</label><input id="rNoise" type="number" step="1" min="0" max="60"></div>
+          <div><label for="rJpeg">Lowest JPEG quality</label><input id="rJpeg" type="number" step="1" min="0" max="95" title="0 = no extra compression"></div>
+        </div>
+        <label class="inline"><input type="checkbox" id="rTint"> Paper tint</label>
+        <label class="inline"><input type="checkbox" id="rPen"> Pen ink colours (blue/black)</label>
+      </div>
+    </div>
+    <div id="validation" class="status"></div>
+    <div id="previewResult"></div>
+    <button class="primary" data-next="5">Continue to generation →</button>
+  </section>
+
+  <!-- Step 4: generate -->
+  <section class="panel hidden" id="step5">
+    <h2>Generate completed forms</h2>
+    <div class="cards">
+      <div class="card">
+        <h3>Output</h3>
+        <label for="outFormat">File format</label>
+        <select id="outFormat"><option value="jpg">JPG images</option><option value="pdf">One PDF per record</option></select>
+        <label for="outMode">Templates per record</label>
+        <select id="outMode"><option value="cycle">One template per record (rotate through selected)</option><option value="all">All selected pages for every record (multi-page)</option></select>
+        <label class="inline"><input type="checkbox" id="outTruth" checked> Answer files (JSON): every value and its exact pixel box</label>
+        <p class="hint">Scan effects from step 3 are applied to every record.</p>
+      </div>
+      <div class="card"><h3>Summary</h3><div id="summary" class="summary"></div></div>
+    </div>
+    <button class="primary" id="generate">Generate all forms</button>
+    <div id="jobBox" class="job hidden">
+      <div class="progress"><div id="jobBar"></div></div>
+      <div class="job-line"><span id="jobText"></span><span><button class="secondary" id="jobCancel">Cancel</button> <button class="secondary hidden" id="jobResume">Resume</button></span></div>
+    </div>
+    <div id="generateStatus" class="status"></div>
+    <div id="downloads"></div>
+  </section>
+</section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

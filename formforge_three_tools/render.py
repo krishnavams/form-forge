@@ -29,7 +29,8 @@ HAND_FONTS = {
 
 # ---------------------------------------------------------------- fonts
 def font_path(family='sans', style='regular'):
-    """Return the font file used for a family/style, or None."""
+    """Return the font file for a family/style. All fonts are bundled in fonts/, so output is
+    identical on Windows, macOS and Linux and never depends on what the OS has installed."""
     family = str(family or 'sans').lower()
     style = str(style or 'regular').lower()
     bold, italic = 'bold' in style, 'italic' in style
@@ -37,16 +38,16 @@ def font_path(family='sans', style='regular'):
         p = BUNDLED / HAND_FONTS[family][1 if bold else 0]
         return str(p) if p.is_file() else None
     if family in ('serif', 'times'):
-        linux, win = 'DejaVuSerif', {(0, 0): 'times.ttf', (1, 0): 'timesbd.ttf', (0, 1): 'timesi.ttf', (1, 1): 'timesbi.ttf'}
+        name, slant = 'DejaVuSerif', 'Italic'
     elif family in ('mono', 'monospace'):
-        linux, win = 'DejaVuSansMono', {(0, 0): 'consola.ttf', (1, 0): 'consolab.ttf', (0, 1): 'consolai.ttf', (1, 1): 'consolaz.ttf'}
+        name, slant = 'DejaVuSansMono', 'Oblique'
     else:
-        linux, win = 'DejaVuSans', {(0, 0): 'arial.ttf', (1, 0): 'arialbd.ttf', (0, 1): 'ariali.ttf', (1, 1): 'arialbi.ttf'}
-    suffix = '-BoldOblique' if bold and italic else ('-Bold' if bold else ('-Oblique' if italic else ''))
-    for c in (f'/usr/share/fonts/truetype/dejavu/{linux}{suffix}.ttf', f'/usr/share/fonts/truetype/dejavu/{linux}.ttf',
-              str(Path('C:/Windows/Fonts') / win[(int(bold), int(italic))]), str(Path('C:/Windows/Fonts') / 'arial.ttf')):
-        if Path(c).is_file():
-            return c
+        name, slant = 'DejaVuSans', 'Oblique'
+    suffix = ('-Bold' if bold else '') + (slant if italic else '')
+    suffix = suffix if not suffix or suffix.startswith('-') else '-' + suffix
+    for p in (BUNDLED / f'{name}{suffix}.ttf', BUNDLED / f'{name}.ttf', BUNDLED / 'DejaVuSans.ttf'):
+        if p.is_file():
+            return str(p)
     return None
 
 
@@ -64,7 +65,7 @@ def font(size, family='sans', style='regular'):
             return _load(path, size)
         except OSError:
             pass
-    return ImageFont.load_default()
+    raise FileNotFoundError(f'Font file missing from {BUNDLED} for {family}/{style}. Restore the fonts/ folder.')
 
 
 def _color(value, default=(20, 20, 20)):
@@ -220,6 +221,18 @@ def placeholder(seed, size=(420, 520)):
     return im
 
 
+def open_rgb(path):
+    """Open an image upright as RGB; transparent areas (PNG signatures, cut-out photos) become white, not black."""
+    with Image.open(path) as src:
+        im = ImageOps.exif_transpose(src)
+        if im.mode in ('RGBA', 'LA', 'P', 'PA'):
+            im = im.convert('RGBA')
+            bg = Image.new('RGB', im.size, 'white')
+            bg.paste(im, mask=im.getchannel('A'))
+            return bg
+        return im.convert('RGB')
+
+
 def _library_image(images_dir, value):
     if not value:
         return None
@@ -263,8 +276,7 @@ def render(cfg, row, index, images_dir, forms_dir, realism=None, label_mode=Fals
     label_mode: no data, show every field's label. sample_unmapped: show labels for fields not yet mapped
     (live preview), instead of leaving them blank as batch output does.
     """
-    with Image.open(Path(forms_dir) / cfg['image']) as src:
-        im = ImageOps.exif_transpose(src).convert('RGB')
+    im = open_rgb(Path(forms_dir) / cfg['image'])
     draw = ImageDraw.Draw(im)
     W, H = im.size
     rng = random.Random(f'{seed}-{index}')
@@ -296,8 +308,7 @@ def render(cfg, row, index, images_dir, forms_dir, realism=None, label_mode=Fals
             if p is None and not label_mode and library:
                 p = library[(index - 1) % len(library)]
             if p is not None:
-                with Image.open(p) as s:
-                    photo = ImageOps.exif_transpose(s).convert('RGB')
+                photo = open_rgb(p)
                 gt['source'] = p.name
             else:
                 photo = placeholder(index)
@@ -329,8 +340,7 @@ def render(cfg, row, index, images_dir, forms_dir, realism=None, label_mode=Fals
         elif ftype == 'signature':
             p = _library_image(images_dir, raw)
             if p is not None:
-                with Image.open(p) as s:
-                    sig = ImageOps.contain(ImageOps.exif_transpose(s).convert('RGB'), (bw, bh))
+                sig = ImageOps.contain(open_rgb(p), (bw, bh))
                 canvas = Image.new('RGB', (bw, bh), 'white')
                 canvas.paste(sig, ((bw - sig.width) // 2, (bh - sig.height) // 2))
                 im.paste(ImageChops.multiply(im.crop((x, y, x + bw, y + bh)), canvas), (x, y))

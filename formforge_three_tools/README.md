@@ -11,16 +11,25 @@ comes with exact answer data for testing OCR and document-AI systems.
 The three tools are separate screens in one Flask application and share template, data and image storage.
 
 ## Run
+Works on Windows, macOS and Linux with Python 3.9 or newer.
+
 ```bash
 python -m venv .venv
-# Windows: .venv\Scripts\activate
-# macOS/Linux: source .venv/bin/activate
+# Windows:      .venv\Scripts\activate
+# macOS/Linux:  source .venv/bin/activate
 pip install -r requirements.txt
+pip install -r requirements-ocr.txt   # optional: OCR labels for auto-detected fields
 python app.py
 ```
-Open http://127.0.0.1:5000.
+Open http://127.0.0.1:5050. To use another port: `PORT=8080 python app.py` (Windows PowerShell: `$env:PORT=8080; python app.py`).
 
-`rapidocr-onnxruntime` (in requirements) reads labels for auto-detected fields on image forms. It is optional: without it, fields are still detected, digital PDFs still use their own text, but image-form fields are named "Field 1", "Field 2"….
+On Windows, if `python` opens the Microsoft Store, use `py` instead. On macOS, port 5000 is avoided on purpose: AirPlay Receiver uses it.
+
+### Cross-platform notes
+- **Fonts are bundled** in `fonts/` (DejaVu Sans/Serif/Mono in all styles, plus the handwriting fonts), so output is pixel-identical on every OS and never depends on installed fonts.
+- Text files are read and written as UTF-8. CSV uploads also accept Excel's Windows encoding (cp1252).
+- Image files are read in a way that works in folders with non-English names (e.g. `C:\Users\Vamsī\...`).
+- OCR (`requirements-ocr.txt`) is a separate install because its onnxruntime dependency can lag behind the newest Python release. If it won't install, everything else still works: detection still finds fields, and digital PDFs still use their own text for labels.
 
 ## Features
 
@@ -68,7 +77,7 @@ Bundled fonts (identical on every OS): **Caveat** (handwriting), **Dancing Scrip
 - `detect.py`: field auto-detection.
 - `identifiers.py`: synthetic data, PAN/Aadhaar, value formatting, checkbox rules.
 - `jobs.py`: background generation jobs.
-- `fonts/`: bundled handwriting fonts and their licences (SIL OFL 1.1 / Apache 2.0).
+- `fonts/`: bundled fonts and their licences (DejaVu: Bitstream Vera licence; Caveat, Dancing Script: SIL OFL 1.1; Homemade Apple: Apache 2.0).
 
 ## Limitations
 - Jobs are kept in memory: restarting the server forgets running jobs (finished files stay in `storage/output`).

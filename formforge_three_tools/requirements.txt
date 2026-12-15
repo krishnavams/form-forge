@@ -6,6 +6,3 @@ PyMuPDF>=1.24
 Faker>=30.0
 numpy>=1.24
 opencv-python-headless>=4.8
-# OCR for labelling auto-detected fields on scanned/image forms. Optional: without it, detection
-# still finds fields (and digital PDFs use their own text), but image fields are unlabeled.
-rapidocr-onnxruntime>=1.3

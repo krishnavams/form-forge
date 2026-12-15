@@ -80,7 +80,7 @@ def ocr_phrases(image_path):
         if _ocr_engine is None:
             from rapidocr_onnxruntime import RapidOCR
             _ocr_engine = RapidOCR()
-        result, _ = _ocr_engine(str(image_path))
+        result, _ = _ocr_engine(read_image(image_path, cv2.IMREAD_COLOR))
     except Exception:
         return None
     out = []
@@ -307,8 +307,14 @@ def attach_labels(fields, phrases, W, text_h):
                 f['check_value'] = f['label']
 
 
+def read_image(path, flags):
+    """cv2.imread fails on non-ASCII paths on Windows (e.g. C:\\Users\\Vamsī\\...); decode from bytes instead."""
+    data = np.fromfile(str(path), dtype=np.uint8)
+    return cv2.imdecode(data, flags) if data.size else None
+
+
 def detect(image_path, pdf_path=None, page_no=1, use_ocr=True):
-    gray = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+    gray = read_image(image_path, cv2.IMREAD_GRAYSCALE)
     if gray is None:
         raise ValueError('Could not read the form image.')
     H, W = gray.shape

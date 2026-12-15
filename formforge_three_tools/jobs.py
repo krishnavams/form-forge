@@ -95,7 +95,7 @@ class Job:
         else:
             for (cfg, im), t in zip(pages, truth_pages):
                 if self.mode == 'all':
-                    out = self.dest / f'record_{i:05d}' / f'p{t["page"]}_{cfg["id"]}.jpg'
+                    out = self.dest / f'record_{i:05d}' / f'p{t["page"]}_{cfg["id"][:40]}.jpg'  # short: Windows has a 260-char path limit
                 else:
                     out = self.dest / cfg['id'] / f'form_{i:05d}.jpg'
                 out.parent.mkdir(parents=True, exist_ok=True)

@@ -34,7 +34,7 @@ def configs():
     out = []
     for p in sorted(CFG.glob('*.json')):
         try:
-            c = json.loads(p.read_text())
+            c = json.loads(p.read_text(encoding='utf-8'))
             if (FORMS / c['image']).exists():
                 out.append(c)
         except Exception:
@@ -46,7 +46,7 @@ def load_cfg(template_id):
     p = CFG / (sid(template_id) + '.json')
     if not p.exists():
         raise LookupError('Select a valid saved template.')
-    return json.loads(p.read_text())
+    return json.loads(p.read_text(encoding='utf-8'))
 
 
 _df_cache = {'key': None, 'df': None}
@@ -58,10 +58,20 @@ def get_df():
         raise ValueError('Upload CSV/Excel or generate synthetic data first.')
     key = (DATAFILE.stat().st_mtime_ns, DATAFILE.stat().st_size)
     if _df_cache['key'] != key:
-        kind = DATATYPE.read_text()
-        df = pd.read_csv(DATAFILE, dtype=str) if kind == 'csv' else pd.read_excel(DATAFILE, dtype=str)
+        kind = DATATYPE.read_text(encoding='utf-8')
+        df = read_csv_any(DATAFILE.read_bytes()) if kind == 'csv' else pd.read_excel(DATAFILE, dtype=str)
         _df_cache.update(key=key, df=df.fillna(''))
     return _df_cache['df']
+
+
+def read_csv_any(raw):
+    """CSV saved by Excel on Windows is usually cp1252, not UTF-8; try the common encodings."""
+    for enc in ('utf-8-sig', 'cp1252', 'latin-1'):
+        try:
+            return pd.read_csv(io.BytesIO(raw), dtype=str, encoding=enc)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError('Could not detect the CSV text encoding. Save it as "CSV UTF-8".')
 
 
 def data_info(df, name):
@@ -77,8 +87,8 @@ def save_df(df, kind, name):
     else:
         DATAFILE.write_text(df.to_csv(index=False), encoding='utf-8')
         kind = 'csv'
-    DATATYPE.write_text(kind)
-    DATANAME.write_text(name)
+    DATATYPE.write_text(kind, encoding='utf-8')
+    DATANAME.write_text(name, encoding='utf-8')
 
 
 def validate_fields(fields):
@@ -148,7 +158,7 @@ def form_upload():
         cfg = {'id': tid, 'name': title + (f' - Page {page}' if len(pages) > 1 or ext == '.pdf' else ''),
                'image': name, 'width': w, 'height': h, 'page': page, 'source': base,
                'pdf': base + '.pdf' if ext == '.pdf' else None, 'dpi': dpi, 'fields': []}
-        (CFG / (tid + '.json')).write_text(json.dumps(cfg, indent=2))
+        (CFG / (tid + '.json')).write_text(json.dumps(cfg, indent=2), encoding='utf-8')
         made.append(cfg)
     return jsonify(templates=made)
 
@@ -170,14 +180,14 @@ def template_save():
     p = CFG / (sid(d.get('id', '')) + '.json')
     if not p.exists():
         return jsonify(error='Template not found.'), 404
-    c = json.loads(p.read_text())
+    c = json.loads(p.read_text(encoding='utf-8'))
     fields = d.get('fields', [])
     err = validate_fields(fields)
     if err:
         return jsonify(error=err), 400
     c['name'] = d.get('name') or c['name']
     c['fields'] = fields
-    p.write_text(json.dumps(c, indent=2))
+    p.write_text(json.dumps(c, indent=2), encoding='utf-8')
     return jsonify(ok=True)
 
 
@@ -209,7 +219,7 @@ def detect_fields():
 @app.get('/api/data')
 def data_current():
     try:
-        return jsonify(data_info(get_df(), DATANAME.read_text() if DATANAME.exists() else 'data'))
+        return jsonify(data_info(get_df(), DATANAME.read_text(encoding='utf-8') if DATANAME.exists() else 'data'))
     except Exception:
         return jsonify(rows=0, columns=[], preview=[], filename=None)
 
@@ -223,7 +233,7 @@ def data_upload():
     raw = f.read()
     try:
         if ext == '.csv':
-            df, kind = pd.read_csv(io.BytesIO(raw), dtype=str).fillna(''), 'csv'
+            df, kind = read_csv_any(raw).fillna(''), 'csv'
         elif ext in ('.xlsx', '.xls'):
             df, kind = pd.read_excel(io.BytesIO(raw), dtype=str).fillna(''), 'excel'
         else:
@@ -233,8 +243,8 @@ def data_upload():
     if df.empty:
         return jsonify(error='No data rows found.'), 400
     DATAFILE.write_bytes(raw)
-    DATATYPE.write_text(kind)
-    DATANAME.write_text(f.filename)
+    DATATYPE.write_text(kind, encoding='utf-8')
+    DATANAME.write_text(f.filename, encoding='utf-8')
     return jsonify(data_info(df, f.filename))
 
 
@@ -251,7 +261,7 @@ def data_synthetic():
     df = synthetic(n, seed)
     kind = d.get('format', 'csv')
     save_df(df, kind, f'synthetic_{n}.xlsx' if kind == 'excel' else f'synthetic_{n}.csv')
-    return jsonify(data_info(df, DATANAME.read_text()))
+    return jsonify(data_info(df, DATANAME.read_text(encoding='utf-8')))
 
 
 @app.post('/api/photo-upload')
@@ -406,5 +416,8 @@ def download(name):
 
 
 if __name__ == '__main__':
-    print('FormForge Studio: http://127.0.0.1:5000')
-    app.run(host='127.0.0.1', port=5000, debug=False, threaded=True)
+    import os
+    # Not 5000: on macOS 12+ AirPlay Receiver already listens on port 5000.
+    port = int(os.environ.get('PORT', 5050))
+    print(f'FormForge Studio: http://127.0.0.1:{port}')
+    app.run(host='127.0.0.1', port=port, debug=False, threaded=True)

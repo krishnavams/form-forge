@@ -1,0 +1,4 @@
+# Optional: OCR labels for auto-detected fields on scanned/image forms.
+# Install after requirements.txt:  pip install -r requirements-ocr.txt
+# If it fails on your Python version (onnxruntime has no build yet), the app still works without it.
+rapidocr-onnxruntime>=1.3

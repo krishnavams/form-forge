@@ -1,344 +1,410 @@
 from pathlib import Path
-import io, json, random, re, uuid, zipfile
-import pandas as pd
+import base64
+import io
+import json
+import re
+import uuid
+
 import fitz
-from faker import Faker
+import pandas as pd
 from flask import Flask, jsonify, render_template, request, send_file
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image
 
-BASE=Path(__file__).resolve().parent
-STORE=BASE/'storage'; FORMS=STORE/'forms'; DATA=STORE/'data'; PHOTOS=STORE/'photos'; OUT=STORE/'output'; CFG=STORE/'config'
-for p in (FORMS,DATA,PHOTOS,OUT,CFG): p.mkdir(parents=True,exist_ok=True)
-app=Flask(__name__); app.config['MAX_CONTENT_LENGTH']=150*1024*1024
-fake=Faker('en_IN'); DATAFILE=DATA/'active.bin'; DATATYPE=DATA/'active.type'; DATANAME=DATA/'active.name'
-IMG={'.png','.jpg','.jpeg','.webp'}
-def sid(s): return re.sub(r'[^A-Za-z0-9_-]+','_',str(s)).strip('_')[:70] or 'template'
-def font_path(family='sans', style='regular'):
-    """Return the font file used for a family/style on Linux or Windows, or None."""
-    family = str(family or 'sans').lower()
-    style = str(style or 'regular').lower()
-    bold = 'bold' in style
-    italic = 'italic' in style
+import detect as detector
+from identifiers import synthetic
+from jobs import get_job, start_job
+from render import IMG_EXT, draw_annotations, field_value, fit_font_size, realism_options, render
 
-    if family in ('serif', 'times'):
-        linux_name = 'DejaVuSerif'
-        windows_names = {
-            (False, False): 'times.ttf',
-            (True, False): 'timesbd.ttf',
-            (False, True): 'timesi.ttf',
-            (True, True): 'timesbi.ttf',
-        }
-    elif family in ('mono', 'monospace'):
-        linux_name = 'DejaVuSansMono'
-        windows_names = {
-            (False, False): 'consola.ttf',
-            (True, False): 'consolab.ttf',
-            (False, True): 'consolai.ttf',
-            (True, True): 'consolaz.ttf',
-        }
-    else:
-        linux_name = 'DejaVuSans'
-        windows_names = {
-            (False, False): 'arial.ttf',
-            (True, False): 'arialbd.ttf',
-            (False, True): 'ariali.ttf',
-            (True, True): 'arialbi.ttf',
-        }
+BASE = Path(__file__).resolve().parent
+STORE = BASE / 'storage'
+FORMS, DATA, PHOTOS, OUT, CFG = (STORE / d for d in ('forms', 'data', 'photos', 'output', 'config'))
+for p in (FORMS, DATA, PHOTOS, OUT, CFG):
+    p.mkdir(parents=True, exist_ok=True)
+app = Flask(__name__)
+app.config['MAX_CONTENT_LENGTH'] = 150 * 1024 * 1024
+DATAFILE, DATATYPE, DATANAME = DATA / 'active.bin', DATA / 'active.type', DATA / 'active.name'
+PDF_SCALE = 2  # PDF pages are rendered at 2× (144 dpi)
 
-    suffix = '-BoldOblique' if bold and italic else (
-        '-Bold' if bold else ('-Oblique' if italic else '')
-    )
-    candidates = [
-        f'/usr/share/fonts/truetype/dejavu/{linux_name}{suffix}.ttf',
-        f'/usr/share/fonts/truetype/dejavu/{linux_name}.ttf',
-        str(Path('C:/Windows/Fonts') / windows_names[(bold, italic)]),
-        str(Path('C:/Windows/Fonts') / 'arial.ttf'),
-    ]
-    for candidate in candidates:
-        if Path(candidate).is_file():
-            return candidate
-    return None
 
-def font(size, family='sans', style='regular'):
-    """Load the font used for rendering; size is in original-image pixels."""
-    path = font_path(family, style)
-    if path:
-        try:
-            return ImageFont.truetype(path, max(6, int(size)))
-        except OSError:
-            pass
-    return ImageFont.load_default()
+def sid(s):
+    return re.sub(r'[^A-Za-z0-9_-]+', '_', str(s)).strip('_')[:70] or 'template'
+
 
 def configs():
-    out=[]
+    out = []
     for p in sorted(CFG.glob('*.json')):
         try:
-            c=json.loads(p.read_text());
-            if (FORMS/c['image']).exists():out.append(c)
-        except Exception:pass
-    return out
-def get_df():
-    if not DATAFILE.exists():raise ValueError('Upload CSV/Excel or generate synthetic data first.')
-    kind=DATATYPE.read_text()
-    return (pd.read_csv(DATAFILE,dtype=str).fillna('') if kind=='csv' else pd.read_excel(DATAFILE,dtype=str).fillna(''))
-def synthetic(n,seed=None):
-    if seed is not None:Faker.seed(seed);random.seed(seed)
-    rows=[]
-    for i in range(1,n+1):
-        dob=fake.date_of_birth(minimum_age=18,maximum_age=75)
-        rows.append({'ID':f'TEST-{i:05d}','NAME':fake.name(),'DOB':dob.strftime('%d-%m-%Y'),'GENDER':random.choice(['Male','Female']),'ADDRESS':fake.address().replace('\n',', '),'PHONE':fake.numerify('9#########'),'EMAIL':fake.email(),'CITY':fake.city(),'STATE':fake.state(),'PINCODE':fake.postcode(),'PHOTO':''})
-    return pd.DataFrame(rows)
-def save_df(df,kind,name):
-    if kind=='excel':
-        b=io.BytesIO();df.to_excel(b,index=False);DATAFILE.write_bytes(b.getvalue())
-    else:DATAFILE.write_text(df.to_csv(index=False),encoding='utf-8');kind='csv'
-    DATATYPE.write_text(kind);DATANAME.write_text(name)
-def placeholder(seed,size=(420,520)):
-    r=random.Random(seed);w,h=size;im=Image.new('RGB',size,(230,234,239));d=ImageDraw.Draw(im)
-    skin=r.choice([(190,133,98),(216,163,125),(145,93,69),(232,187,151)]);hair=r.choice([(35,28,25),(65,42,30),(25,25,28)]);shirt=r.choice([(48,85,125),(83,115,91),(130,75,75)])
-    d.ellipse((55,315,365,610),fill=shirt);d.rectangle((175,270,245,370),fill=skin);d.ellipse((105,65,315,330),fill=skin);d.pieslice((95,35,325,285),180,360,fill=hair)
-    for x in (160,250):d.ellipse((x-8,181,x+8,197),fill=(30,30,30))
-    d.arc((170,245,250,290),10,170,fill=(120,55,55),width=5);return im
-def render(cfg, row, outfile, index):
-    with Image.open(FORMS/cfg['image']) as src:
-        im = ImageOps.exif_transpose(src).convert('RGB')
-    draw = ImageDraw.Draw(im)
-    width, height = im.size
-    photos = sorted(p for p in PHOTOS.iterdir() if p.suffix.lower() in IMG)
-
-    for field in cfg.get('fields', []):
-        field_type = field.get('type', 'text')
-        columns = field.get('columns') or ([field.get('column')] if field.get('column') else [])
-        values = [str(row.get(column, '') or '').strip() for column in columns if column]
-        separator = field.get('separator', ' ')
-        value = separator.join(item for item in values if item).strip()
-        if not columns and field_type != 'photo':
-            continue
-
-        x = round(float(field['x']) * width)
-        y = round(float(field['y']) * height)
-        box_width = max(1, round(float(field['w']) * width))
-        box_height = max(1, round(float(field['h']) * height))
-
-        if field_type == 'photo':
-            photo_path = PHOTOS / Path(value).name if value else None
-            if photo_path is None or not photo_path.exists():
-                photo_path = photos[(index - 1) % len(photos)] if photos else None
-            if photo_path and photo_path.exists():
-                with Image.open(photo_path) as source:
-                    photo = ImageOps.exif_transpose(source).convert('RGB')
-            else:
-                photo = placeholder(index)
-            im.paste(ImageOps.fit(photo, (box_width, box_height)), (x, y))
-            continue
-        if not value:
-            continue
-
-        size = max(6, min(200, int(field.get('font_size', 20))))
-        family = field.get('font_family', 'sans')
-        style = field.get('font_style', 'regular')
-        text_font = font(size, family, style)
-        fit_mode = field.get('fit_mode', 'exact')
-        multiline = bool(field.get('multiline')) or field_type == 'address' or fit_mode == 'wrap'
-
-        def text_width(text):
-            return draw.textbbox((0, 0), text, font=text_font)[2]
-
-        # Wrap text into the selected field area when multiline is enabled.
-        lines = []
-        if multiline:
-            for paragraph in value.splitlines() or [value]:
-                current = ''
-                for word in paragraph.split():
-                    candidate = (current + ' ' + word).strip()
-                    if not current or text_width(candidate) <= box_width:
-                        current = candidate
-                    else:
-                        lines.append(current)
-                        current = word
-                if current:
-                    lines.append(current)
-        else:
-            lines = [value]
-            if fit_mode == 'shrink':
-                while size > 6 and text_width(value) > box_width:
-                    size -= 1
-                    text_font = font(size, family, style)
-
-        line_height = max(size + 3, int(size * 1.25))
-        max_lines = max(1, box_height // line_height)
-        if len(lines) > max_lines and fit_mode == 'shrink':
-            while size > 6 and len(lines) > max(1, box_height // max(size + 3, int(size * 1.25))):
-                size -= 1
-                text_font = font(size, family, style)
-                line_height = max(size + 3, int(size * 1.25))
-                if multiline:
-                    lines = []
-                    for paragraph in value.splitlines() or [value]:
-                        current = ''
-                        for word in paragraph.split():
-                            candidate = (current + ' ' + word).strip()
-                            if not current or draw.textbbox((0, 0), candidate, font=text_font)[2] <= box_width:
-                                current = candidate
-                            else:
-                                lines.append(current); current = word
-                        if current: lines.append(current)
-            max_lines = max(1, box_height // line_height)
-
-        lines = lines[:max_lines]
-        total_height = len(lines) * line_height
-        vertical = field.get('vertical_align', 'top')
-        if vertical == 'middle':
-            start_y = y + max(0, (box_height - total_height) // 2)
-        elif vertical == 'bottom':
-            start_y = y + max(0, box_height - total_height)
-        else:
-            start_y = y
-        align = field.get('text_align', 'left')
-        fill = field.get('text_color', '#141414')
-        try:
-            for line_number, line in enumerate(lines):
-                line_w = draw.textbbox((0, 0), line, font=text_font)[2]
-                if align == 'center':
-                    text_x = x + max(0, (box_width - line_w) // 2)
-                elif align == 'right':
-                    text_x = x + max(0, box_width - line_w)
-                else:
-                    text_x = x
-                draw.text((text_x, start_y + line_number * line_height), line, fill=fill, font=text_font)
+            c = json.loads(p.read_text())
+            if (FORMS / c['image']).exists():
+                out.append(c)
         except Exception:
-            # A malformed color setting should not abort an entire batch.
-            draw.text((x, start_y), value, fill=(20, 20, 20), font=text_font)
+            pass
+    return out
 
-    outfile.parent.mkdir(parents=True, exist_ok=True)
-    im.save(outfile, quality=96, subsampling=0)
 
+def load_cfg(template_id):
+    p = CFG / (sid(template_id) + '.json')
+    if not p.exists():
+        raise LookupError('Select a valid saved template.')
+    return json.loads(p.read_text())
+
+
+_df_cache = {'key': None, 'df': None}
+
+
+def get_df():
+    """Active dataset, cached until the file changes (live preview calls this on every edit)."""
+    if not DATAFILE.exists():
+        raise ValueError('Upload CSV/Excel or generate synthetic data first.')
+    key = (DATAFILE.stat().st_mtime_ns, DATAFILE.stat().st_size)
+    if _df_cache['key'] != key:
+        kind = DATATYPE.read_text()
+        df = pd.read_csv(DATAFILE, dtype=str) if kind == 'csv' else pd.read_excel(DATAFILE, dtype=str)
+        _df_cache.update(key=key, df=df.fillna(''))
+    return _df_cache['df']
+
+
+def data_info(df, name):
+    return {'filename': name, 'rows': len(df), 'columns': list(map(str, df.columns)),
+            'preview': df.head(5).astype(str).to_dict('records')}
+
+
+def save_df(df, kind, name):
+    if kind == 'excel':
+        b = io.BytesIO()
+        df.to_excel(b, index=False)
+        DATAFILE.write_bytes(b.getvalue())
+    else:
+        DATAFILE.write_text(df.to_csv(index=False), encoding='utf-8')
+        kind = 'csv'
+    DATATYPE.write_text(kind)
+    DATANAME.write_text(name)
+
+
+def validate_fields(fields):
+    for f in fields:
+        try:
+            x, y, w, h = [float(f[k]) for k in ('x', 'y', 'w', 'h')]
+        except Exception:
+            return 'Invalid field coordinates.'
+        if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > 1.001 or y + h > 1.001:
+            return 'A field is outside the form.'
+        if f.get('comb') not in (None, ''):
+            try:
+                if not 0 <= int(f['comb']) <= 200:
+                    raise ValueError
+            except (TypeError, ValueError):
+                return f"Character boxes for '{f.get('label', 'field')}' must be 0–200."
+    return None
+
+
+def image_response(im, quality=88):
+    buf = io.BytesIO()
+    im.save(buf, 'JPEG', quality=quality)
+    return 'data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode()
+
+
+# ---------------------------------------------------------------- pages
 @app.get('/')
-def home():return render_template('index.html')
+def home():
+    return render_template('index.html')
+
+
+# ---------------------------------------------------------------- templates
 @app.post('/api/form-upload')
 def form_upload():
-    f=request.files.get('file')
-    if not f:return jsonify(error='Choose an image or PDF.'),400
-    ext=Path(f.filename).suffix.lower();base=sid(Path(f.filename).stem)+'_'+uuid.uuid4().hex[:5];pages=[]
-    if ext=='.pdf':
-        pdf=FORMS/(base+'.pdf');f.save(pdf)
+    f = request.files.get('file')
+    if not f:
+        return jsonify(error='Choose an image or PDF.'), 400
+    ext = Path(f.filename).suffix.lower()
+    base = sid(Path(f.filename).stem) + '_' + uuid.uuid4().hex[:5]
+    pages, dpi = [], 150
+    if ext == '.pdf':
+        pdf = FORMS / (base + '.pdf')
+        f.save(pdf)
+        dpi = 72 * PDF_SCALE
         try:
-            doc=fitz.open(pdf)
-            for i,page in enumerate(doc):
-                pix=page.get_pixmap(matrix=fitz.Matrix(2,2),alpha=False);name=f'{base}_p{i+1}.png';pix.save(FORMS/name);pages.append((i+1,name,pix.width,pix.height))
+            doc = fitz.open(pdf)
+            for i, page in enumerate(doc):
+                pix = page.get_pixmap(matrix=fitz.Matrix(PDF_SCALE, PDF_SCALE), alpha=False)
+                name = f'{base}_p{i + 1}.png'
+                pix.save(FORMS / name)
+                pages.append((i + 1, name, pix.width, pix.height))
             doc.close()
-        except Exception as e:return jsonify(error=f'PDF error: {e}'),400
-    elif ext in IMG:
-        name=base+ext;f.save(FORMS/name)
-        with Image.open(FORMS/name) as im:pages=[(1,name,im.width,im.height)]
-    else:return jsonify(error='Use PNG, JPG, WEBP or PDF.'),400
-    made=[]
-    for page,name,w,h in pages:
-        tid=f'{base}_page{page}';cfg={'id':tid,'name':request.form.get('name') or Path(f.filename).stem+f' - Page {page}','image':name,'width':w,'height':h,'page':page,'fields':[]}
-        (CFG/(tid+'.json')).write_text(json.dumps(cfg,indent=2));made.append(cfg)
+        except Exception as e:
+            return jsonify(error=f'PDF error: {e}'), 400
+    elif ext in IMG_EXT:
+        name = base + ext
+        f.save(FORMS / name)
+        with Image.open(FORMS / name) as im:
+            pages = [(1, name, im.width, im.height)]
+            dpi = int(round((im.info.get('dpi') or (150, 150))[0])) or 150
+    else:
+        return jsonify(error='Use PNG, JPG, WEBP or PDF.'), 400
+    made = []
+    for page, name, w, h in pages:
+        tid = f'{base}_page{page}'
+        title = request.form.get('name') or Path(f.filename).stem
+        cfg = {'id': tid, 'name': title + (f' - Page {page}' if len(pages) > 1 or ext == '.pdf' else ''),
+               'image': name, 'width': w, 'height': h, 'page': page, 'source': base,
+               'pdf': base + '.pdf' if ext == '.pdf' else None, 'dpi': dpi, 'fields': []}
+        (CFG / (tid + '.json')).write_text(json.dumps(cfg, indent=2))
+        made.append(cfg)
     return jsonify(templates=made)
+
+
 @app.get('/api/image/<path:name>')
 def image_file(name):
-    p=FORMS/Path(name).name
-    return send_file(p) if p.exists() else (jsonify(error='Not found'),404)
-@app.get('/api/font/<family>/<style>')
-def font_file(family, style):
-    """Serve the exact font file the renderer uses, so the browser live preview matches output."""
-    path = font_path(family, style)
-    if not path:
-        return jsonify(error='Font not available.'), 404
-    return send_file(path, mimetype='font/ttf', max_age=86400)
+    p = FORMS / Path(name).name
+    return send_file(p) if p.exists() else (jsonify(error='Not found'), 404)
+
+
 @app.get('/api/templates')
-def template_list():return jsonify(configs())
+def template_list():
+    return jsonify(configs())
+
+
 @app.post('/api/template-save')
 def template_save():
-    d=request.get_json();tid=sid(d.get('id',''));p=CFG/(tid+'.json')
-    if not p.exists():return jsonify(error='Template not found.'),404
-    c=json.loads(p.read_text());c['name']=d.get('name',c['name']);fields=d.get('fields',[])
-    for f in fields:
-        try:x,y,w,h=[float(f[k]) for k in ('x','y','w','h')]
-        except Exception:return jsonify(error='Invalid field coordinates.'),400
-        if x<0 or y<0 or w<=0 or h<=0 or x+w>1.001 or y+h>1.001:return jsonify(error='A field is outside the form.'),400
-    c['fields']=fields;p.write_text(json.dumps(c,indent=2));return jsonify(ok=True)
+    d = request.get_json() or {}
+    p = CFG / (sid(d.get('id', '')) + '.json')
+    if not p.exists():
+        return jsonify(error='Template not found.'), 404
+    c = json.loads(p.read_text())
+    fields = d.get('fields', [])
+    err = validate_fields(fields)
+    if err:
+        return jsonify(error=err), 400
+    c['name'] = d.get('name') or c['name']
+    c['fields'] = fields
+    p.write_text(json.dumps(c, indent=2))
+    return jsonify(ok=True)
+
+
+@app.post('/api/template-delete')
+def template_delete():
+    p = CFG / (sid((request.get_json() or {}).get('id', '')) + '.json')
+    if not p.exists():
+        return jsonify(error='Template not found.'), 404
+    p.unlink()
+    return jsonify(ok=True)
+
+
+@app.post('/api/detect')
+def detect_fields():
+    d = request.get_json() or {}
+    try:
+        cfg = load_cfg(d.get('template_id', ''))
+    except LookupError as e:
+        return jsonify(error=str(e)), 400
+    pdf = FORMS / cfg['pdf'] if cfg.get('pdf') else None
+    try:
+        fields, info = detector.detect(FORMS / cfg['image'], pdf, cfg.get('page', 1), use_ocr=d.get('ocr', True))
+    except Exception as e:
+        return jsonify(error=f'Detection failed: {e}'), 500
+    return jsonify(fields=fields, **info)
+
+
+# ---------------------------------------------------------------- data and images
+@app.get('/api/data')
+def data_current():
+    try:
+        return jsonify(data_info(get_df(), DATANAME.read_text() if DATANAME.exists() else 'data'))
+    except Exception:
+        return jsonify(rows=0, columns=[], preview=[], filename=None)
+
+
 @app.post('/api/data-upload')
 def data_upload():
-    f=request.files.get('file')
-    if not f:return jsonify(error='Choose CSV or Excel.'),400
-    ext=Path(f.filename).suffix.lower();raw=f.read()
+    f = request.files.get('file')
+    if not f:
+        return jsonify(error='Choose CSV or Excel.'), 400
+    ext = Path(f.filename).suffix.lower()
+    raw = f.read()
     try:
-        if ext=='.csv':df=pd.read_csv(io.BytesIO(raw),dtype=str).fillna('');kind='csv'
-        elif ext in ('.xlsx','.xls'):df=pd.read_excel(io.BytesIO(raw),dtype=str).fillna('');kind='excel'
-        else:return jsonify(error='Use CSV, XLSX or XLS.'),400
-    except Exception as e:return jsonify(error=f'Could not read file: {e}'),400
-    if df.empty:return jsonify(error='No data rows found.'),400
-    DATAFILE.write_bytes(raw);DATATYPE.write_text(kind);DATANAME.write_text(f.filename)
-    return jsonify(filename=f.filename,rows=len(df),columns=list(map(str,df.columns)),preview=df.head(5).astype(str).to_dict('records'))
+        if ext == '.csv':
+            df, kind = pd.read_csv(io.BytesIO(raw), dtype=str).fillna(''), 'csv'
+        elif ext in ('.xlsx', '.xls'):
+            df, kind = pd.read_excel(io.BytesIO(raw), dtype=str).fillna(''), 'excel'
+        else:
+            return jsonify(error='Use CSV, XLSX or XLS.'), 400
+    except Exception as e:
+        return jsonify(error=f'Could not read file: {e}'), 400
+    if df.empty:
+        return jsonify(error='No data rows found.'), 400
+    DATAFILE.write_bytes(raw)
+    DATATYPE.write_text(kind)
+    DATANAME.write_text(f.filename)
+    return jsonify(data_info(df, f.filename))
+
+
 @app.post('/api/data-synthetic')
 def data_synthetic():
-    d=request.get_json();
-    try:n=int(d.get('count',1000));seed=int(d['seed']) if d.get('seed') not in (None,'') else None
-    except Exception:return jsonify(error='Invalid count or seed.'),400
-    if not 1<=n<=10000:return jsonify(error='Choose 1 to 10,000 records.'),400
-    df=synthetic(n,seed);kind=d.get('format','csv');save_df(df,kind,f'synthetic_{n}.xlsx' if kind=='excel' else f'synthetic_{n}.csv')
-    return jsonify(filename=DATANAME.read_text(),rows=len(df),columns=list(df.columns),preview=df.head(5).astype(str).to_dict('records'))
+    d = request.get_json() or {}
+    try:
+        n = int(d.get('count', 1000))
+        seed = int(d['seed']) if d.get('seed') not in (None, '') else None
+    except Exception:
+        return jsonify(error='Invalid count or seed.'), 400
+    if not 1 <= n <= 10000:
+        return jsonify(error='Choose 1 to 10,000 records.'), 400
+    df = synthetic(n, seed)
+    kind = d.get('format', 'csv')
+    save_df(df, kind, f'synthetic_{n}.xlsx' if kind == 'excel' else f'synthetic_{n}.csv')
+    return jsonify(data_info(df, DATANAME.read_text()))
+
+
 @app.post('/api/photo-upload')
 def photo_upload():
-    saved=[]
+    saved = []
     for f in request.files.getlist('files'):
-        if Path(f.filename).suffix.lower() in IMG:
-            name=Path(f.filename).name;f.save(PHOTOS/name);saved.append(name)
-    return jsonify(saved=saved)
+        if Path(f.filename).suffix.lower() in IMG_EXT:
+            name = Path(f.filename).name
+            f.save(PHOTOS / name)
+            saved.append(name)
+    return jsonify(saved=saved, total=sum(1 for p in PHOTOS.iterdir() if p.suffix.lower() in IMG_EXT))
+
+
+# ---------------------------------------------------------------- rendering
+def _row(idx):
+    """(row dict or None for label mode, total rows)."""
+    try:
+        df = get_df()
+    except ValueError:
+        return None, 0
+    if idx is None or idx == '':
+        return None, len(df)
+    idx = int(idx)
+    if not 0 <= idx < len(df):
+        raise IndexError(f'Sample row must be between 1 and {len(df)}.')
+    return df.iloc[idx].to_dict(), len(df)
+
+
+@app.post('/api/live-render')
+def live_render():
+    """Render unsaved field settings for the live preview, with per-field fit metrics."""
+    d = request.get_json() or {}
+    try:
+        cfg = load_cfg(d.get('template_id', ''))
+        if isinstance(d.get('fields'), list):
+            cfg['fields'] = d['fields']
+        row, rows = _row(d.get('row'))
+        im, truth, metrics = render(cfg, row or {}, int(d.get('row') or 0) + 1, PHOTOS, FORMS, label_mode=row is None, sample_unmapped=True)
+    except (LookupError, IndexError, ValueError) as e:
+        return jsonify(error=str(e)), 400
+    values = [(field_value(f, row)[0] if row is not None else None) for f in cfg['fields']]
+    return jsonify(image=image_response(im), width=im.width, height=im.height, rows=rows,
+                   label_mode=row is None, metrics=metrics, values=values)
+
+
+@app.post('/api/fit-size')
+def fit_size():
+    d = request.get_json() or {}
+    try:
+        cfg = load_cfg(d.get('template_id', ''))
+        field = d['field']
+        row, _ = _row(d.get('row'))
+    except (LookupError, IndexError, KeyError, ValueError) as e:
+        return jsonify(error=str(e)), 400
+    text = field_value(field, row)[0] if row is not None else (field.get('label') or 'Sample')
+    return jsonify(size=fit_font_size(cfg, field, text or 'Sample', FORMS))
+
+
 @app.post('/api/preview')
 def preview():
     d = request.get_json() or {}
-    tid = sid(d.get('template_id', ''))
-    config_path = CFG / (tid + '.json')
-    if not config_path.exists():
-        return jsonify(error='Select a valid saved template.'), 400
     try:
-        cfg = json.loads(config_path.read_text())
+        cfg = load_cfg(d.get('template_id', ''))
         df = get_df()
         idx = int(d.get('row', 0))
-        if idx < 0 or idx >= len(df):
+        if not 0 <= idx < len(df):
             return jsonify(error=f'Sample row must be between 1 and {len(df)}.'), 400
-        out = OUT / 'preview.jpg'
-        render(cfg, df.iloc[idx].to_dict(), out, idx + 1)
-        return jsonify(url='/api/preview-image', rows=len(df), row=idx + 1, width=cfg['width'], height=cfg['height'])
+        realism = realism_options(d.get('realism')) if d.get('apply_realism') else {}
+        im, truth, metrics = render(cfg, df.iloc[idx].to_dict(), idx + 1, PHOTOS, FORMS, realism, seed=d.get('seed', 0))
+        if d.get('annotations'):
+            im = draw_annotations(im, truth)
+        im.save(OUT / 'preview.jpg', quality=92)
+        problems = [f"{cfg['fields'][m['index']].get('label', 'field')}: {', '.join(m['notes'])}" for m in metrics if not m.get('ok', True)]
+        return jsonify(url='/api/preview-image', rows=len(df), row=idx + 1, width=cfg['width'], height=cfg['height'],
+                       truth=truth, problems=problems)
+    except (LookupError, ValueError) as e:
+        return jsonify(error=str(e)), 400
     except Exception as e:
         return jsonify(error=f'Preview failed: {e}'), 400
+
+
 @app.get('/api/preview-image')
-def preview_image():return send_file(OUT/'preview.jpg')
+def preview_image():
+    return send_file(OUT / 'preview.jpg')
+
+
+# ---------------------------------------------------------------- generation jobs
 @app.post('/api/generate')
 def generate():
-    try:df=get_df()
-    except Exception as e:return jsonify(error=str(e)),400
-    ids=request.get_json().get('template_ids',[])
-    cs=[c for c in configs() if c['id'] in ids]
-    if not cs:return jsonify(error='Save/select at least one template.'),400
-    for c in cs:
-        for field in c['fields']:
-            mapped = field.get('columns') or ([field.get('column')] if field.get('column') else [])
-            if field.get('type') == 'photo' and not mapped:
-                continue
-            if not mapped or any(column not in df.columns for column in mapped):
-                return jsonify(error=f"Map field '{field.get('label', 'Unnamed field')}' to one or more valid columns."), 400
-    run=uuid.uuid4().hex[:8];dest=OUT/run;manifest=[]
+    d = request.get_json() or {}
     try:
-        for i,(_,row) in enumerate(df.iterrows(),1):
-            c=cs[(i-1)%len(cs)];p=dest/c['id']/f'form_{i:05d}.jpg';render(c,row.to_dict(),p,i);manifest.append({'record':i,'template':c['name'],'file':str(p.relative_to(BASE))})
-    except Exception as e:return jsonify(error=f'Generation failed: {e}'),500
-    pd.DataFrame(manifest).to_csv(dest/'manifest.csv',index=False)
-    zp=OUT/f'forms_{run}.zip'
-    with zipfile.ZipFile(zp,'w',zipfile.ZIP_DEFLATED) as z:
-        for p in dest.rglob('*'):
-            if p.is_file():z.write(p,p.relative_to(dest))
-    return jsonify(count=len(df),zip=f'/api/download/{zp.name}',manifest=f'/api/download/{run}/manifest.csv')
+        df = get_df()
+    except Exception as e:
+        return jsonify(error=str(e)), 400
+    ids = d.get('template_ids', [])
+    cs = [c for c in configs() if c['id'] in ids]
+    if not cs:
+        return jsonify(error='Save/select at least one template.'), 400
+    warnings = []
+    for c in cs:
+        for f in c['fields']:
+            cols = f.get('columns') or ([f['column']] if f.get('column') else [])
+            missing = [col for col in cols if col not in df.columns]
+            if missing:
+                return jsonify(error=f"Field '{f.get('label', 'field')}' uses column(s) not in the data: {', '.join(missing)}."), 400
+            if not cols and f.get('type') != 'photo':
+                warnings.append(f"{c['name']} / {f.get('label', 'field')} is not mapped and will be left blank.")
+    opts = {'mode': d.get('mode', 'cycle'), 'format': d.get('format', 'jpg'), 'ground_truth': d.get('ground_truth', True),
+            'realism': realism_options(d.get('realism')), 'seed': d.get('seed') or 0}
+    job = start_job(df, cs, opts, OUT, FORMS, PHOTOS)
+    job.warnings = warnings
+    return jsonify(job.to_dict())
+
+
+@app.get('/api/jobs/<job_id>')
+def job_status(job_id):
+    job = get_job(job_id)
+    return jsonify(job.to_dict()) if job else (jsonify(error='Job not found (the server may have restarted).'), 404)
+
+
+@app.post('/api/jobs/<job_id>/cancel')
+def job_cancel(job_id):
+    job = get_job(job_id)
+    if not job:
+        return jsonify(error='Job not found.'), 404
+    job.cancel()
+    return jsonify(job.to_dict())
+
+
+@app.post('/api/jobs/<job_id>/resume')
+def job_resume(job_id):
+    job = get_job(job_id)
+    if not job:
+        return jsonify(error='Job not found.'), 404
+    if job.status not in ('cancelled', 'error'):
+        return jsonify(error=f'Job is {job.status}.'), 400
+    job.start()
+    return jsonify(job.to_dict())
+
+
 @app.get('/api/download/<path:name>')
 def download(name):
-    p=OUT/Path(name).name
-    if p.exists():return send_file(p,as_attachment=True,download_name=p.name)
-    run=sid(name.split('/')[0]);m=OUT/run/'manifest.csv'
-    if m.exists():return send_file(m,as_attachment=True,download_name='manifest.csv')
-    return jsonify(error='File not found.'),404
-if __name__=='__main__':
-    print('FormForge All-in-One: http://127.0.0.1:5000');app.run(host='127.0.0.1',port=5000,debug=False)
+    p = OUT / Path(name).name
+    if p.is_file() and p.suffix == '.zip':
+        return send_file(p, as_attachment=True, download_name=p.name)
+    parts = name.split('/')
+    if len(parts) == 2 and parts[1] in ('manifest.csv', 'annotations.jsonl'):
+        f = OUT / sid(parts[0]) / parts[1]
+        if f.exists():
+            return send_file(f, as_attachment=True, download_name=f'{sid(parts[0])}_{parts[1]}')
+    return jsonify(error='File not found.'), 404
+
+
+if __name__ == '__main__':
+    print('FormForge Studio: http://127.0.0.1:5000')
+    app.run(host='127.0.0.1', port=5000, debug=False, threaded=True)
